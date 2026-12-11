@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1](https://github.com/abruption/oci-cost-cli/compare/v1.0.0...v1.0.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* count each SKU cost bucket once across usage units ([#69](https://github.com/abruption/oci-cost-cli/issues/69)) ([6f80e22](https://github.com/abruption/oci-cost-cli/commit/6f80e2274d04ba3cf5aa44163799878cad53f430)), closes [#66](https://github.com/abruption/oci-cost-cli/issues/66)
+* exit nonzero when all OCI profile queries fail ([#68](https://github.com/abruption/oci-cost-cli/issues/68)) ([5ba67ba](https://github.com/abruption/oci-cost-cli/commit/5ba67babe71320ea58130038e1bbfc05194be6b0)), closes [#67](https://github.com/abruption/oci-cost-cli/issues/67)
+
 ## [1.0.0](https://github.com/abruption/oci-cost-cli/compare/v0.5.1...v1.0.0) (2026-10-28)
 
 
