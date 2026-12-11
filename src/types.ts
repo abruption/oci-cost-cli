@@ -38,6 +38,8 @@ export interface UsageQueryRange {
 export interface AggregatedLineItem {
   service: string
   skuName: string
+  /** Stable OCI SKU identity when provided or unambiguously matched. */
+  skuPartNumber?: string
   unit: string
   quantity: number
   cost: number | null
