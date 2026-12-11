@@ -7,7 +7,8 @@ import { createVerify, createPublicKey } from 'node:crypto'
 import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import { parseOciConfig, readPrivateKey, resolveKeyFilePath } from '../src/config.js'
 import { signRequest } from '../src/signer.js'
@@ -50,6 +51,7 @@ import {
   parseSetTelegramArgs,
   trailingHasPlaintextTelegramTokenRisk,
   renderText,
+  runQuery,
   toTelegramMessage,
 } from '../src/main.js'
 import type { Profile, ProfileUsageResult, UsageQueryRange } from '../src/types.js'
@@ -345,6 +347,66 @@ function profileUsageResult(overrides: Partial<ProfileUsageResult> = {}): Profil
     ...overrides,
   }
 }
+
+test('query exit status follows USAGE success and preserves profile output', async (t) => {
+  const failed = profileUsageResult({ profileName: 'FAILED', error: 'Usage API returned HTTP 500', costApiFailed: true })
+  const healthy = profileUsageResult({ profileName: 'HEALTHY' })
+  const usageOnly = profileUsageResult({ profileName: 'USAGE_ONLY', costApiFailed: true })
+  const cases = [
+    { name: 'all successful, including an empty period', profiles: [healthy], status: 0 },
+    { name: 'all failed', profiles: [failed, { ...failed, profileName: 'ALSO_FAILED' }], status: 1 },
+    { name: 'mixed success and failure', profiles: [failed, healthy], status: 0 },
+    { name: 'COST failed but USAGE succeeded', profiles: [usageOnly], status: 0 },
+    { name: 'no usable profiles', profiles: [], status: 1 },
+  ]
+
+  for (const { name, profiles, status } of cases) {
+    await t.test(name, async (subtest) => {
+      const log = subtest.mock.method(console, 'log', () => {})
+      assert.equal(await runQuery(['--json'], async () => profiles), status)
+      assert.equal(log.mock.callCount(), 1)
+      const output = JSON.parse(log.mock.calls[0].arguments[0] as string) as {
+        profile: string
+        error: string | null
+        costApiFailed: boolean
+      }[]
+      assert.deepEqual(
+        output.map(({ profile, error, costApiFailed }) => ({ profile, error, costApiFailed })),
+        profiles.map((r) => ({ profile: r.profileName, error: r.error ?? null, costApiFailed: r.costApiFailed })),
+      )
+    })
+  }
+})
+
+test('CLI exits 1 and prints text and JSON errors for failed profiles', () => {
+  const home = mkdtempSync(join(tmpdir(), 'oci-cost-cli-query-'))
+  try {
+    const configDir = join(home, '.oci')
+    mkdirSync(configDir)
+    // A synthetic encrypted-key configuration fails locally, before any network request.
+    const config = ['FIRST', 'SECOND'].map((name) => [
+      `[${name}]`, 'user=test', 'fingerprint=test', 'tenancy=test',
+      'region=us-phoenix-1', 'key_file=~/.oci/not-used.pem', 'pass_phrase=fixture', '',
+    ].join('\n')).join('\n')
+    writeFileSync(join(configDir, 'config'), config)
+    const cli = fileURLToPath(new URL('../src/main.js', import.meta.url))
+    const options = { encoding: 'utf8' as const, env: { ...process.env, HOME: home, USERPROFILE: home } }
+
+    const json = spawnSync(process.execPath, [cli, '--json'], options)
+    assert.ifError(json.error)
+    assert.equal(json.status, 1, json.stderr)
+    const output = JSON.parse(json.stdout) as { profile: string; error: string }[]
+    assert.deepEqual(output.map((r) => r.profile), ['FIRST', 'SECOND'])
+    assert.ok(output.every((r) => r.error.includes('uses an encrypted private key')))
+
+    const text = spawnSync(process.execPath, [cli, '--no-color'], options)
+    assert.ifError(text.error)
+    assert.equal(text.status, 1, text.stderr)
+    assert.match(text.stdout, /FIRST[\s\S]*uses an encrypted private key[\s\S]*SECOND[\s\S]*uses an encrypted private key/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test('free-tier text output reports USAGE failures instead of a healthy success', () => {
   const output = renderText(

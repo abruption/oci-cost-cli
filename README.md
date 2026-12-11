@@ -99,6 +99,8 @@ npx oci-cost-cli --profile US       # just one (repeatable: --profile A --profil
 
 A malformed profile (missing a required key) is reported and skipped — it won't block the other profiles from being queried.
 
+The default query command exits with status `1` if all selected profiles fail to return USAGE data, or if no profile can be queried. Text and JSON output still show errors for failed queries. The command exits with status `0` if at least one profile's USAGE request succeeds, even when the period is empty, another profile fails, or a COST request fails. For mixed results, check each JSON profile's `error` and `costApiFailed` fields.
+
 ## Free Tier guard
 
 If you're running "Always Free" infrastructure, the thing you actually care about is usually *"did anything start costing money?"*, not the full itemized table:
