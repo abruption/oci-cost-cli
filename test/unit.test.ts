@@ -1063,6 +1063,76 @@ test('queryUsageAndCost aggregates a successful USAGE + COST response via the in
   assert.equal(result.raw!.usage.length, sampleUsageItems().length)
 })
 
+test('a two-unit SKU has one charge in the CLI and Telegram summary', async () => {
+  const [usage] = sampleUsageItems()
+  const requestFn = fakeOciRequest({
+    USAGE: { status: 200, body: usageApiItemsBody([
+      { ...usage, unit: 'HOURS', computedQuantity: 2 },
+      { ...usage, unit: 'GIGABYTES', computedQuantity: 3 },
+    ]) },
+    COST: { status: 200, body: usageApiItemsBody([
+      { ...usage, unit: null, computedQuantity: null, currency: 'USD', computedAmount: 7.25 },
+    ]) },
+  })
+  const result = await queryUsageAndCost(TEST_PROFILE, TEST_RANGE, requestFn)
+  assert.deepEqual(result.lineItems.map(({ unit, quantity, skuPartNumber, cost, currency }) =>
+    [unit, quantity, skuPartNumber, cost, currency]), [
+    ['HOURS', 2, usage.skuPartNumber, 7.25, 'USD'],
+    ['GIGABYTES', 3, usage.skuPartNumber, null, null],
+  ])
+  const options = parseQueryFlags([])
+  const text = renderText([result], options)
+  assert.match(text, /2 HOURS/)
+  assert.match(text, /3 GIGABYTES/)
+  const amount = (7.25).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  assert.equal(text.split(amount + ' USD').length, 2)
+  const telegram = toTelegramMessage([result], options)
+  assert.match(telegram, /7\.25 USD/)
+  assert.doesNotMatch(telegram, /14\.50 USD/)
+})
+
+test('per-currency charges are retained once and do not duplicate unit usage', () => {
+  const [usage] = sampleUsageItems()
+  const cost = { ...usage, unit: null, computedQuantity: null }
+  const { lineItems } = aggregateUsageAndCost(
+    [{ ...usage, unit: 'HOURS', computedQuantity: 2 }, { ...usage, unit: 'GB', computedQuantity: 3 }],
+    [{ ...cost, currency: 'SGD', computedAmount: 5 }, { ...cost, currency: 'EUR', computedAmount: 2 }],
+  )
+  assert.deepEqual(lineItems.map(({ unit, quantity, currency, cost }) => [unit, quantity, currency, cost]), [
+    ['HOURS', 2, 'SGD', 5],
+    ['', 0, 'EUR', 2],
+    ['GB', 3, null, null],
+  ])
+})
+
+test('SKU identity preserves renamed SKUs and separates identical labels with different IDs', () => {
+  const [usage] = sampleUsageItems()
+  const cost = { ...usage, skuName: 'Billing-side SKU label', unit: null, currency: 'USD', computedAmount: 5 }
+  const { lineItems } = aggregateUsageAndCost(
+    [usage, { ...usage, skuPartNumber: 'B00002' }],
+    [cost, { ...cost, skuName: usage.skuName, skuPartNumber: 'B00002', computedAmount: 3 }],
+  )
+  assert.deepEqual(lineItems.map(({ skuPartNumber, quantity, cost }) => [skuPartNumber, quantity, cost]), [
+    [usage.skuPartNumber, usage.computedQuantity, 5],
+    ['B00002', usage.computedQuantity, 3],
+  ])
+})
+
+test('a missing part number matches only an unambiguous service and SKU label', () => {
+  const [usage] = sampleUsageItems()
+  const cost = { ...usage, skuPartNumber: null, unit: null, currency: 'SGD', computedAmount: 5 }
+  const unambiguous = aggregateUsageAndCost([usage], [cost]).lineItems
+  assert.deepEqual(unambiguous.map(({ skuPartNumber, quantity, cost }) => [skuPartNumber, quantity, cost]), [
+    [usage.skuPartNumber, usage.computedQuantity, 5],
+  ])
+  const ambiguous = aggregateUsageAndCost([usage, { ...usage, skuPartNumber: 'B00002' }], [cost]).lineItems
+  assert.deepEqual(ambiguous.map(({ skuPartNumber, quantity, cost }) => [skuPartNumber, quantity, cost]), [
+    [usage.skuPartNumber, usage.computedQuantity, null],
+    ['B00002', usage.computedQuantity, null],
+    [undefined, 0, 5],
+  ])
+})
+
 test('queryUsageAndCost follows independent USAGE and COST continuation pages', async () => {
   const usage = sampleUsageItems()
   const costs = sampleCostItemsWithOverage()
