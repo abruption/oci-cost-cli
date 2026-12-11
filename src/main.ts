@@ -233,15 +233,16 @@ function toJson(results: ProfileUsageResult[], raw: boolean): unknown {
   }))
 }
 
-async function runQuery(argv: string[]): Promise<number> {
+export async function runQuery(argv: string[], getResults = fetchResults): Promise<number> {
   const o = parseQueryFlags(argv)
-  const results = filteredResults(await fetchResults(o), o)
+  const results = filteredResults(await getResults(o), o)
   if (o.outputFormat === 'json') {
     console.log(JSON.stringify(toJson(results, o.raw), null, 2))
   } else {
     console.log(renderText(results, o))
   }
-  return 0
+  // A valid empty period or successful USAGE with failed COST is not fatal.
+  return results.some((r) => r.error === undefined) ? 0 : 1
 }
 
 const CURRENCY_EMOJI: Record<string, string> = { USD: '💵', SGD: '💵', EUR: '💶', GBP: '💷', JPY: '💴' }
@@ -758,7 +759,7 @@ async function main(): Promise<number> {
 
 // Only run the CLI when this file is executed directly (as the `bin` entry
 // point) — guarded so `errMessage` etc. can be imported for unit testing
-// without triggering a full CLI run + process.exit(). Both sides go
+// without triggering a full CLI run. Both sides go
 // through realpathSync: import.meta.url is already symlink-resolved by
 // Node's ESM loader, but a bare `resolve(argv[1])` is not — npm's global
 // `bin` entries (and, in this dev environment, even the project directory
@@ -774,5 +775,8 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  main().then((code) => process.exit(code))
+  main().then((code) => {
+    // Allow text/JSON written to a pipe to flush even on a failed query.
+    process.exitCode = code
+  })
 }
