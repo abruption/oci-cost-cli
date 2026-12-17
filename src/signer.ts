@@ -1,5 +1,6 @@
 import { createHash, createSign } from 'node:crypto'
 import { request as httpsRequest } from 'node:https'
+import { buffer } from 'node:stream/consumers'
 import { readPrivateKey } from './config.js'
 import type { Profile } from './types.js'
 
@@ -93,14 +94,13 @@ export function ociRequest(
         },
       },
       (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(c))
-        res.on('end', () =>
-          resolve({
+        buffer(res).then(
+          (body) => resolve({
             status: res.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
+            body: body.toString('utf8'),
             headers: res.headers,
           }),
+          (cause) => reject(new Error('OCI response was interrupted', { cause })),
         )
       },
     )
