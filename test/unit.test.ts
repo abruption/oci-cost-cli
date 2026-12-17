@@ -1,17 +1,21 @@
-// Pure-logic tests — no live OCI/keyring/network calls.
+// Unit and loopback tests — no live OCI, Telegram, or keyring calls.
 // Run against compiled output with: node --test dist/test/unit.test.js
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createVerify, createPublicKey } from 'node:crypto'
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import fs, { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type ServerResponse } from 'node:http'
+import https from 'node:https'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 import { parseOciConfig, readPrivateKey, resolveKeyFilePath } from '../src/config.js'
-import { signRequest } from '../src/signer.js'
+import { ociRequest, signRequest } from '../src/signer.js'
+import { sendTelegram } from '../src/telegram.js'
 import {
   aggregateUsageAndCost,
   isFreeTierSkuName,
@@ -198,6 +202,77 @@ test('signRequest builds a POST signing string including body-hash headers, and 
   verifier.update(signingString)
   const publicKey = createPublicKey(TEST_PRIVATE_KEY_PEM)
   assert.ok(verifier.verify(publicKey, sigMatch[1], 'base64'))
+})
+
+test('OCI and Telegram reject interrupted bodies and still read complete responses', { timeout: 5_000 }, async (t) => {
+  const responseBody = Buffer.from('📦 café')
+  let interruptedResponse: ServerResponse | undefined
+  const server = createServer((req, res) => {
+    req.resume()
+    const interrupted = req.url === '/cut' || req.url === '/20200107/usage' || req.url === '/botbroken/sendMessage'
+    if (interrupted) {
+      interruptedResponse = res
+      // Exercise both fixed-length and chunked response framing.
+      const framing = req.url === '/botbroken/sendMessage' ? {} : { 'content-length': 1024 }
+      res.writeHead(200, { ...framing, 'x-fixture': 'interrupted' })
+      res.write('partial')
+    } else {
+      res.writeHead(200, { 'x-fixture': 'complete' })
+      res.write(responseBody.subarray(0, 2))
+      res.end(responseBody.subarray(2))
+    }
+  })
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  await new Promise<void>((ready, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', ready)
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+
+  // Keep request and response streams real while routing both clients to loopback.
+  t.mock.method(https, 'request', (options: RequestOptions, callback: (res: IncomingMessage) => void) =>
+    httpRequest({ ...options, hostname: '127.0.0.1', port: address.port, agent: false }, (res) => {
+      callback(res)
+      if (res.headers['x-fixture'] === 'interrupted') {
+        res.once('data', () => interruptedResponse?.destroy())
+      }
+    }),
+  )
+  const readFile = fs.readFileSync
+  t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof readFile>) =>
+    args[0] === TEST_PROFILE.keyFile ? TEST_PRIVATE_KEY_PEM : readFile(...args),
+  )
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const complete = await ociRequest(TEST_PROFILE, 'GET', 'oci.test', '/complete')
+  assert.equal(complete.status, 200)
+  assert.equal(complete.body, responseBody.toString('utf8'))
+  assert.equal(complete.headers['x-fixture'], 'complete')
+  const interruptedWith = (message: string) => (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.equal(error.message, message)
+    assert.ok(error.cause instanceof Error)
+    assert.doesNotMatch(error.cause.message, /\/botbroken\//)
+    return true
+  }
+  await assert.rejects(ociRequest(TEST_PROFILE, 'GET', 'oci.test', '/cut'), interruptedWith('OCI response was interrupted'))
+
+  const telegram = await sendTelegram('healthy', '1', 'fixture')
+  assert.deepEqual(telegram, { status: 200, body: responseBody.toString('utf8') })
+  await assert.rejects(sendTelegram('broken', '1', 'fixture'), interruptedWith('Telegram response was interrupted'))
+
+  const log = t.mock.method(console, 'log', () => {})
+  const status = await runQuery(['--json'], () => queryMultiProfile([TEST_PROFILE], monthRange('2026-12')))
+  assert.equal(status, 1)
+  assert.match(String(log.mock.calls[0].arguments[0]), /OCI response was interrupted/)
 })
 
 // --- usage.ts ----------------------------------------------------------
