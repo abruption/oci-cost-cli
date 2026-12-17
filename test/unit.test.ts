@@ -56,6 +56,7 @@ import {
   trailingHasPlaintextTelegramTokenRisk,
   renderText,
   runQuery,
+  runReport,
   toTelegramMessage,
 } from '../src/main.js'
 import type { Profile, ProfileUsageResult, UsageQueryRange } from '../src/types.js'
@@ -423,7 +424,7 @@ function profileUsageResult(overrides: Partial<ProfileUsageResult> = {}): Profil
   }
 }
 
-test('query exit status follows USAGE success and preserves profile output', async (t) => {
+test('query and report exit status follow USAGE success and preserve profile output', async (t) => {
   const failed = profileUsageResult({ profileName: 'FAILED', error: 'Usage API returned HTTP 500', costApiFailed: true })
   const healthy = profileUsageResult({ profileName: 'HEALTHY' })
   const usageOnly = profileUsageResult({ profileName: 'USAGE_ONLY', costApiFailed: true })
@@ -449,11 +450,43 @@ test('query exit status follows USAGE success and preserves profile output', asy
         output.map(({ profile, error, costApiFailed }) => ({ profile, error, costApiFailed })),
         profiles.map((r) => ({ profile: r.profileName, error: r.error ?? null, costApiFailed: r.costApiFailed })),
       )
+
+      const deliveries: string[] = []
+      const sender = async (botToken: string, chatId: string, message: string) => {
+        assert.equal(botToken, 'fixture')
+        assert.equal(chatId, '123')
+        deliveries.push(message)
+        return { status: 200, body: '' }
+      }
+      const getResults = async () => profiles
+      log.mock.resetCalls()
+      assert.equal(await runReport(['--dry-run'], getResults, sender), status)
+      assert.equal(deliveries.length, 0)
+      const preview = log.mock.calls[1].arguments[0] as string
+
+      assert.equal(await runReport(['--telegram-token', 'fixture', '--telegram-chat-id', '123'], getResults, sender), status)
+      assert.deepEqual(deliveries, [preview])
+      if (profiles.length === 0) assert.match(preview, /No usable OCI profiles/)
+      for (const profile of profiles) {
+        assert.ok(preview.includes(profile.profileName))
+        if (profile.error) assert.ok(preview.includes(profile.error))
+      }
     })
   }
 })
 
-test('CLI exits 1 and prints text and JSON errors for failed profiles', () => {
+test('report returns 1 when Telegram rejects a report for a successful Usage query', async (t) => {
+  const error = t.mock.method(console, 'error', () => {})
+  const status = await runReport(
+    ['--telegram-token', 'fixture', '--telegram-chat-id', '123'],
+    async () => [profileUsageResult()],
+    async () => ({ status: 503, body: 'temporarily unavailable' }),
+  )
+  assert.equal(status, 1)
+  assert.match(String(error.mock.calls[0].arguments[0]), /Telegram send failed: HTTP 503/)
+})
+
+test('CLI exits 1 and prints diagnostics for failed queries and report previews', () => {
   const home = mkdtempSync(join(tmpdir(), 'oci-cost-cli-query-'))
   try {
     const configDir = join(home, '.oci')
@@ -478,6 +511,17 @@ test('CLI exits 1 and prints text and JSON errors for failed profiles', () => {
     assert.ifError(text.error)
     assert.equal(text.status, 1, text.stderr)
     assert.match(text.stdout, /FIRST[\s\S]*uses an encrypted private key[\s\S]*SECOND[\s\S]*uses an encrypted private key/)
+
+    const report = spawnSync(process.execPath, [cli, 'report', '--dry-run'], options)
+    assert.ifError(report.error)
+    assert.equal(report.status, 1, report.stderr)
+    assert.match(report.stdout, /FIRST[\s\S]*uses an encrypted private key[\s\S]*SECOND[\s\S]*uses an encrypted private key/)
+
+    writeFileSync(join(configDir, 'config'), '')
+    const emptyReport = spawnSync(process.execPath, [cli, 'report', '--dry-run'], options)
+    assert.ifError(emptyReport.error)
+    assert.equal(emptyReport.status, 1, emptyReport.stderr)
+    assert.match(emptyReport.stdout, /No usable OCI profiles/)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

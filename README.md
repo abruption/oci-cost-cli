@@ -212,6 +212,8 @@ Scheduled argv is serialized for both cron and `sh`: literal percent signs are p
 
 `--telegram-token`/`--telegram-chat-id` flags are also accepted directly on `report`, for one-off use without saving anything. **Avoid passing `--telegram-token`/`--telegram-chat-id` to `install-cron`** — anything after `--` is serialized into the crontab line, so the token would remain readable via `crontab -l`, defeating the keyring/`0600`-file storage model described below. `install-cron` warns loudly if it detects `--telegram-token` in the scheduled command; use `config set-telegram` instead and let `report` read the stored credential.
 
+`report` sends diagnostics when every Usage API request fails or no profiles can be queried, and exits with status `1` even if Telegram accepts the report. Dry runs print the same diagnostics and use the same exit status. One successful USAGE request is enough for collection to succeed, including an empty billing period, a failed COST request, or failures from other profiles.
+
 ## Checking for updates
 
 If installed globally (rather than run via `npx`, which always fetches the latest anyway), `update` checks npm for a newer release:
