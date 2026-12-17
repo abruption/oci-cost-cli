@@ -535,6 +535,10 @@ test('Telegram keeps formatting when a compact report exceeds the entity limit',
   const chunks = splitTelegramReport(html)
   assert.equal(chunks.length, 2)
   assert.equal(joinTelegramReport(chunks), telegramPlainText(html))
+  const markup = chunks.join('')
+  for (const profile of profiles) {
+    assert.ok(markup.includes(`<b>${profile.profileName}</b>  <code>r</code>`))
+  }
 })
 
 test('Telegram retains formatting and a failed Usage exit status across multiple messages', async (t) => {
