@@ -233,6 +233,11 @@ function toJson(results: ProfileUsageResult[], raw: boolean): unknown {
   }))
 }
 
+function usageExitCode(results: ProfileUsageResult[]): number {
+  // A valid empty period or successful USAGE with failed COST is not fatal.
+  return results.some((r) => r.error === undefined) ? 0 : 1
+}
+
 export async function runQuery(argv: string[], getResults = fetchResults): Promise<number> {
   const o = parseQueryFlags(argv)
   const results = filteredResults(await getResults(o), o)
@@ -241,8 +246,7 @@ export async function runQuery(argv: string[], getResults = fetchResults): Promi
   } else {
     console.log(renderText(results, o))
   }
-  // A valid empty period or successful USAGE with failed COST is not fatal.
-  return results.some((r) => r.error === undefined) ? 0 : 1
+  return usageExitCode(results)
 }
 
 const CURRENCY_EMOJI: Record<string, string> = { USD: '💵', SGD: '💵', EUR: '💶', GBP: '💷', JPY: '💴' }
@@ -250,6 +254,7 @@ const CURRENCY_EMOJI: Record<string, string> = { USD: '💵', SGD: '💵', EUR: 
 export function toTelegramMessage(results: ProfileUsageResult[], o: QueryOptions): string {
   const rangeLabel = o.lastMonth ? 'Last month' : o.month ? o.month : 'This month'
   const lines: string[] = [`📊 <b>OCI Cost Report</b>  <i>(${escapeHtml(rangeLabel)})</i>`]
+  if (results.length === 0) lines.push('', '❌ No usable OCI profiles were found')
 
   for (const r of results) {
     lines.push('')
@@ -304,15 +309,16 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-async function runReport(argv: string[]): Promise<number> {
+export async function runReport(argv: string[], getResults = fetchResults, send = sendTelegram): Promise<number> {
   const o = parseQueryFlags(argv)
-  const results = filteredResults(await fetchResults(o), o)
+  const results = filteredResults(await getResults(o), o)
+  const exitCode = usageExitCode(results)
   const text = toTelegramMessage(results, o)
 
   if (o.dryRun) {
     console.log('[dry-run] would send to Telegram:\n')
     console.log(text)
-    return 0
+    return exitCode
   }
 
   let botToken = o.telegramToken
@@ -330,13 +336,13 @@ async function runReport(argv: string[]): Promise<number> {
     return 1
   }
 
-  const res = await sendTelegram(botToken, chatId, text)
+  const res = await send(botToken, chatId, text)
   if (res.status !== 200) {
     console.error(`Telegram send failed: HTTP ${res.status} ${res.body.slice(0, 200)}`)
     return 1
   }
   console.log('✓ report sent to Telegram')
-  return 0
+  return exitCode
 }
 
 /**
