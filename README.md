@@ -214,6 +214,8 @@ Scheduled argv is serialized for both cron and `sh`: literal percent signs are p
 
 `report` sends diagnostics when every Usage API request fails or no profiles can be queried, and exits with status `1` even if Telegram accepts the report. Dry runs print the same diagnostics and use the same exit status. One successful USAGE request is enough for collection to succeed, including an empty billing period, a failed COST request, or failures from other profiles.
 
+Long reports are sent as consecutive Telegram messages within Telegram's 4,096-character and formatting limits. Dry runs show the same message boundaries. If Telegram rejects a message, `report` exits with status `1` and stops sending later messages. Earlier messages may already have been delivered.
+
 ## Checking for updates
 
 If installed globally (rather than run via `npx`, which always fetches the latest anyway), `update` checks npm for a newer release:

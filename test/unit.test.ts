@@ -44,6 +44,7 @@ import {
   type KeyringImpl,
 } from '../src/credentials.js'
 import { fetchLatestVersion, compareVersions } from '../src/update.js'
+import { splitTelegramReport } from '../src/telegram.js'
 import {
   errMessage,
   resolveHelpTarget,
@@ -484,6 +485,135 @@ test('report returns 1 when Telegram rejects a report for a successful Usage que
   )
   assert.equal(status, 1)
   assert.match(String(error.mock.calls[0].arguments[0]), /Telegram send failed: HTTP 503/)
+})
+
+function telegramPlainText(html: string): string {
+  const open: string[] = []
+  const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>' }
+  const text = html.replace(/<\/?(b|i|code)>|&(amp|lt|gt);|[<>&]/g, (token, tag?: string, entity?: string) => {
+    if (entity) return entities[entity]
+    assert.ok(tag, `unescaped character in ${token}`)
+    if (token.startsWith('</')) assert.equal(open.pop(), tag)
+    else open.push(tag)
+    return ''
+  })
+  assert.deepEqual(open, [])
+  assert.doesNotMatch(text, /\p{Surrogate}/u)
+  return text
+}
+
+function joinTelegramReport(chunks: string[]): string {
+  return chunks.map((chunk, index) => {
+    const text = telegramPlainText(chunk)
+    assert.ok(Array.from(text).length <= 4096)
+    assert.ok((chunk.match(/<(?:b|i|code)>/g)?.length ?? 0) <= 100)
+    assert.ok(Buffer.byteLength(chunk) <= 32_768)
+    if (index === 0) return text
+    const heading = '📊 OCI Cost Report  (continued)\n'
+    assert.ok(text.startsWith(heading))
+    return text.slice(heading.length)
+  }).join('')
+}
+
+test('Telegram uses the parsed Unicode length and keeps HTML balanced across oversized lines', () => {
+  const atLimit = `<b>${'🌐'.repeat(4094)}&amp;&lt;</b>`
+  assert.deepEqual(splitTelegramReport(atLimit), [atLimit])
+  const tooLong = atLimit.replace('</b>', '&gt;</b>')
+  const chunks = splitTelegramReport(tooLong)
+  assert.equal(chunks.length, 2)
+  assert.match(chunks[0], /&amp;&lt;<\/b>$/u)
+  assert.match(chunks[1], /<b>&gt;<\/b>$/u)
+  assert.equal(joinTelegramReport(chunks), telegramPlainText(tooLong))
+})
+
+test('Telegram keeps formatting when a compact report exceeds the entity limit', () => {
+  const profiles = Array.from({ length: 40 }, (_, index) =>
+    profileUsageResult({ profileName: `Tenant ${index + 1}`, region: 'r' }),
+  )
+  const html = toTelegramMessage(profiles, parseQueryFlags([]))
+  assert.ok(Array.from(telegramPlainText(html)).length <= 4096)
+  const chunks = splitTelegramReport(html)
+  assert.equal(chunks.length, 2)
+  assert.equal(joinTelegramReport(chunks), telegramPlainText(html))
+  const markup = chunks.join('')
+  for (const profile of profiles) {
+    assert.ok(markup.includes(`<b>${profile.profileName}</b>  <code>r</code>`))
+  }
+})
+
+test('Telegram retains formatting and a failed Usage exit status across multiple messages', async (t) => {
+  const profiles = [
+    profileUsageResult({
+      profileName: `${'🌐&<"'.repeat(1025)}\nnext line`,
+      error: `Request interrupted\n${'☁️&<>'.repeat(1000)}`,
+    }),
+  ]
+  const html = toTelegramMessage(profiles, parseQueryFlags([]))
+  const chunks = splitTelegramReport(html)
+  assert.match(chunks[0], /<\/b>$/u)
+  assert.match(chunks[1], /\(continued\)<\/i>\n<b>/u)
+  assert.equal(joinTelegramReport(chunks), telegramPlainText(html))
+
+  t.mock.method(console, 'log', () => {})
+  const sent: string[] = []
+  const getResults = async () => profiles
+  const send = async (_token: string, _chatId: string, message: string) => {
+    sent.push(message)
+    return { status: 200, body: '' }
+  }
+  assert.equal(await runReport(['--dry-run'], getResults, send), 1)
+  assert.equal(sent.length, 0)
+  assert.equal(await runReport(['--telegram-token', 'fixture', '--telegram-chat-id', '123'], getResults, send), 1)
+  assert.deepEqual(sent, chunks)
+})
+
+test('report previews and sends identical ordered chunks and stops after a failed send', async (t) => {
+  const profiles = Array.from({ length: 24 }, (_, index) => profileUsageResult({
+    profileName: `Tenant ${index + 1} & "<billing>"\nEurope`,
+    lineItems: Array.from({ length: 5 }, (_, item) => ({
+      service: 'Virtual Machine Instances & Storage',
+      skuName: `Tenant ${index + 1} billable Compute Resource ${item + 1}`,
+      unit: 'hours',
+      quantity: 1,
+      cost: 2.5,
+      currency: 'USD',
+      isFreeTierSku: false,
+    })),
+  }))
+  const flags = ['--preset', 'free-tier']
+  const sendFlags = [...flags, '--telegram-token', 'fixture', '--telegram-chat-id', '123']
+  const getResults = async () => profiles
+  const messages: string[] = []
+  const log = t.mock.method(console, 'log', () => {})
+  const error = t.mock.method(console, 'error', () => {})
+  const send = async (_token: string, _chatId: string, message: string) => {
+    messages.push(message)
+    return { status: 200, body: '' }
+  }
+  assert.equal(await runReport([...flags, '--dry-run'], getResults, send), 0)
+  assert.equal(messages.length, 0)
+  const preview = log.mock.calls.slice(1).map(({ arguments: [line] }) => line)
+  assert.equal(await runReport(sendFlags, getResults, send), 0)
+  assert.ok(messages.length > 2)
+  assert.deepEqual(preview, messages.flatMap((message, index) => [`[message ${index + 1}/${messages.length}]`, message]))
+  assert.equal(joinTelegramReport(messages), telegramPlainText(toTelegramMessage(profiles, parseQueryFlags(flags))))
+
+  const attempted: string[] = []
+  const status = await runReport(sendFlags, getResults, async (_token, _chatId, message) => {
+    attempted.push(message)
+    return { status: attempted.length === 2 ? 503 : 200, body: '' }
+  })
+  assert.equal(status, 1)
+  assert.deepEqual(attempted, messages.slice(0, 2))
+  assert.match(String(error.mock.calls[0].arguments[0]), /Telegram send failed \(message 2\/\d+\): HTTP 503/)
+
+  attempted.length = 0
+  await assert.rejects(runReport(sendFlags, getResults, async (_token, _chatId, message) => {
+    attempted.push(message)
+    if (attempted.length === 2) throw new Error('response interrupted')
+    return { status: 200, body: '' }
+  }), /Telegram send failed \(message 2\/\d+\): response interrupted/)
+  assert.deepEqual(attempted, messages.slice(0, 2))
 })
 
 test('CLI exits 1 and prints diagnostics for failed queries and report previews', () => {

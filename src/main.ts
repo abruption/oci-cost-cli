@@ -28,7 +28,7 @@ import { loadOciConfig } from './config.js'
 import { queryMultiProfile, monthRange, lastMonthRange } from './usage.js'
 import { applyFilters, freeTierOffenders, isPresetName, PRESET_NAMES } from './presets.js'
 import { renderProfileSection, renderFreeTierSummary } from './render.js'
-import { sendTelegram } from './telegram.js'
+import { sendTelegram, splitTelegramReport } from './telegram.js'
 import { installCronJob, uninstallCronJob, listCronJobs, cronQuoteArg, shellQuoteArg } from './cron-install.js'
 import {
   saveTelegramCredential,
@@ -313,11 +313,14 @@ export async function runReport(argv: string[], getResults = fetchResults, send 
   const o = parseQueryFlags(argv)
   const results = filteredResults(await getResults(o), o)
   const exitCode = usageExitCode(results)
-  const text = toTelegramMessage(results, o)
+  const messages = splitTelegramReport(toTelegramMessage(results, o))
 
   if (o.dryRun) {
     console.log('[dry-run] would send to Telegram:\n')
-    console.log(text)
+    for (const [index, message] of messages.entries()) {
+      if (messages.length > 1) console.log(`[message ${index + 1}/${messages.length}]`)
+      console.log(message)
+    }
     return exitCode
   }
 
@@ -336,10 +339,16 @@ export async function runReport(argv: string[], getResults = fetchResults, send 
     return 1
   }
 
-  const res = await send(botToken, chatId, text)
-  if (res.status !== 200) {
-    console.error(`Telegram send failed: HTTP ${res.status} ${res.body.slice(0, 200)}`)
-    return 1
+  for (const [index, message] of messages.entries()) {
+    const part = messages.length > 1 ? ` (message ${index + 1}/${messages.length})` : ''
+    const res = await send(botToken, chatId, message).catch((cause: unknown) => {
+      if (!part) throw cause
+      throw new Error(`Telegram send failed${part}: ${errMessage(cause)}`, { cause })
+    })
+    if (res.status !== 200) {
+      console.error(`Telegram send failed${part}: HTTP ${res.status} ${res.body.slice(0, 200)}`)
+      return 1
+    }
   }
   console.log('✓ report sent to Telegram')
   return exitCode
@@ -657,7 +666,7 @@ Usage:
 Same query flags as the base command, formatted for Telegram (HTML). Uses the
 stored credential (see 'oci-cost-cli config set-telegram') unless
 --telegram-token/--telegram-chat-id are passed explicitly.
---dry-run prints the message that would be sent instead of sending it.`,
+--dry-run prints the messages that would be sent instead of sending them.`,
   'install-cron': `oci-cost-cli install-cron — schedule a command in the system crontab
 
 Usage:
