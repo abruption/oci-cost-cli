@@ -1,4 +1,5 @@
 import { request as httpsRequest } from 'node:https'
+import { buffer } from 'node:stream/consumers'
 
 /** Outbound HTTPS calls give up after this long rather than hanging forever
  *  on a stalled connection (e.g. a cron job stuck indefinitely). */
@@ -90,9 +91,10 @@ export function sendTelegram(
         },
       },
       (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(c))
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        buffer(res).then(
+          (body) => resolve({ status: res.statusCode ?? 0, body: body.toString('utf8') }),
+          (cause) => reject(new Error('Telegram response was interrupted', { cause })),
+        )
       },
     )
     req.on('error', reject)
