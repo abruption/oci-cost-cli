@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.2](https://github.com/abruption/oci-cost-cli/compare/v1.0.1...v1.0.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **http:** reject interrupted OCI and Telegram responses ([#78](https://github.com/abruption/oci-cost-cli/issues/78)) ([db5377f](https://github.com/abruption/oci-cost-cli/commit/db5377f0a480eefaac620e26de139604493ae33f)), refs [#74](https://github.com/abruption/oci-cost-cli/issues/74)
+* **report:** fail when no usage query succeeds ([#76](https://github.com/abruption/oci-cost-cli/issues/76)) ([22bd600](https://github.com/abruption/oci-cost-cli/commit/22bd6007a882e08a1a46d08d8b9138fee0c7f19e)), refs [#73](https://github.com/abruption/oci-cost-cli/issues/73)
+* **telegram:** split long reports within Bot API limits ([#79](https://github.com/abruption/oci-cost-cli/issues/79)) ([2660394](https://github.com/abruption/oci-cost-cli/commit/26603948f9a8978643a2bbbaaf1b88f2dee5032d)), refs [#75](https://github.com/abruption/oci-cost-cli/issues/75)
+
 ## [1.0.1](https://github.com/abruption/oci-cost-cli/compare/v1.0.0...v1.0.1) (2026-12-17)
 
 
