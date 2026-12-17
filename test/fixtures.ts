@@ -52,7 +52,7 @@ export function sampleCostItemsAllFree() {
 export function sampleCostItemsWithOverage() {
   return [
     ...sampleCostItemsAllFree(),
-    { service: 'Compute', skuName: 'Standard - A1', skuPartNumber: 'B91714', unit: null, computedQuantity: null, currency: 'USD', computedAmount: 4.2 },
+    { service: 'Compute', skuName: 'Standard - A1', skuPartNumber: 'B93297', unit: null, computedQuantity: null, currency: 'USD', computedAmount: 4.2 },
   ]
 }
 

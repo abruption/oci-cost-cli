@@ -3,7 +3,7 @@
 # oci-cost-cli
 
 [![npm version](https://img.shields.io/npm/v/oci-cost-cli?color=cb3837&logo=npm)](https://www.npmjs.com/package/oci-cost-cli)
-[![npm downloads](https://img.shields.io/npm/dm/oci-cost-cli?color=cb3837&logo=npm)](https://www.npmjs.com/package/oci-cost-cli)
+[![npm downloads (last 18 months)](https://img.shields.io/npm/d18m/oci-cost-cli?label=downloads%20%2818%20months%29&color=cb3837&logo=npm)](https://www.npmjs.com/package/oci-cost-cli)
 [![CI](https://github.com/abruption/oci-cost-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/abruption/oci-cost-cli/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![node](https://img.shields.io/node/v/oci-cost-cli?color=339933&logo=node.js)](https://www.npmjs.com/package/oci-cost-cli)
@@ -46,6 +46,13 @@ OCI's Usage API (`request-summarized-usages`) is the only reliable way to check 
 `oci-cost-cli` exists to turn "run a Usage API call, hand-parse the JSON" into one readable command.
 
 ## Quick start
+
+Requires Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.12.1+ (26.x)**.
+Use the latest security-patched release on one of these supported lines. Node.js
+18/20 and odd-numbered lines are no longer supported; upgrade Node.js before
+upgrading this CLI. These minimums include the [October 2026 Node.js security
+fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases);
+installing this package does not upgrade your Node.js runtime.
 
 ```bash
 # Run once, no install — reads your existing ~/.oci/config
@@ -92,6 +99,8 @@ npx oci-cost-cli --profile US       # just one (repeatable: --profile A --profil
 
 A malformed profile (missing a required key) is reported and skipped — it won't block the other profiles from being queried.
 
+The default query command exits with status `1` if all selected profiles fail to return USAGE data, or if no profile can be queried. Text and JSON output still show errors for failed queries. The command exits with status `0` if at least one profile's USAGE request succeeds, even when the period is empty, another profile fails, or a COST request fails. For mixed results, check each JSON profile's `error` and `costApiFailed` fields.
+
 ## Free Tier guard
 
 If you're running "Always Free" infrastructure, the thing you actually care about is usually *"did anything start costing money?"*, not the full itemized table:
@@ -134,7 +143,7 @@ npx oci-cost-cli --output json --profile DEFAULT
     "error": null,
     "outboundGB": 11.559428631747,
     "lineItems": [
-      { "service": "Compute", "skuName": "Standard - A1", "unit": "OCPU Per Hour", "quantity": 689.48, "cost": 0, "currency": "SGD", "isFreeTierSku": false }
+      { "service": "Compute", "skuName": "Standard - A1", "skuPartNumber": "B93297", "unit": "OCPU Per Hour", "quantity": 689.48, "cost": 0, "currency": "SGD", "isFreeTierSku": false }
     ]
   }
 ]
@@ -222,6 +231,7 @@ Bare `update` never touches your global npm packages — same `--dry-run`-by-def
 ## Aggregation caveats
 
 - **Cost API failure is never silently reported as $0.** Unlike the Usage API (which throws on a non-200 response), OCI's Cost API can degrade to an empty result set on failure. When that happens, `oci-cost-cli` shows an explicit `⚠️ Cost API failed` warning instead of a bare `0.00`.
+- **Usage units and SKU charges:** Aggregated JSON includes `skuPartNumber` when known. Usage remains separate by unit; a SKU-level charge is shown on the first matching usage row only, not allocated among units. Extra currency buckets or charges without matching usage have their own rows.
 - **Currency handling**: when a SKU is reported in multiple currencies, USD is preferred and the other currencies are dropped for that SKU. When no USD entry exists, amounts in the same currency are summed together; if a SKU has two or more *distinct* non-USD currencies (no USD present), each currency is shown as its own line item instead of being summed or dropped — currencies are never summed together across different currencies, and no cost data is silently discarded.
 - **Free Tier detection is cost-based, not name-based.** Some Always Free coverage (e.g. outbound transfer within the free allowance) never gets a distinguishing `"- Free"` SKU suffix — only `cost > 0` is treated as "outside Free Tier."
 - **Outbound-transfer detection** is a case-insensitive substring match on `skuName` (`"outbound data transfer"`) — a heuristic that matches OCI's current SKU naming, not a guaranteed-stable API contract.

@@ -133,11 +133,26 @@ export interface AggregationResult {
   outboundGB: number
 }
 
-interface CostBucket {
+interface SkuIdentity {
   service: string
   skuName: string
+  skuPartNumber?: string
+}
+
+interface CostBucket extends SkuIdentity {
   currency: string
   cost: number
+}
+
+function describeSku(item: UsageLineItem): SkuIdentity {
+  const service = item.service ?? 'Unknown'
+  const skuName = item.skuName ?? service
+  const skuPartNumber = typeof item.skuPartNumber === 'string' ? item.skuPartNumber.trim() : undefined
+  return { service, skuName, ...(skuPartNumber ? { skuPartNumber } : {}) }
+}
+
+function skuLabelKey({ service, skuName }: SkuIdentity): string {
+  return JSON.stringify([service, skuName])
 }
 
 /**
@@ -178,33 +193,49 @@ export function aggregateUsageAndCost(
   usageItems: UsageLineItem[],
   costItems: UsageLineItem[],
 ): AggregationResult {
-  // usage aggregation (by service+skuName+unit) + outbound-transfer detection
-  const usageByKey = new Map<string, { service: string; skuName: string; unit: string; qty: number }>()
-  let outboundGB = 0
-  for (const item of usageItems) {
-    const service = item.service ?? 'Unknown'
-    const skuName = item.skuName ?? service
-    const unit = item.unit ?? ''
-    const qty = item.computedQuantity ?? 0
-    const key = `${service}|${skuName}|${unit}`
-    const existing = usageByKey.get(key)
-    if (existing) existing.qty += qty
-    else usageByKey.set(key, { service, skuName, unit, qty })
-
-    if (skuName.toLowerCase().includes('outbound data transfer')) outboundGB += qty
+  // Join rows missing a part number by label only when that label maps to
+  // one known part number. A shared label must not combine distinct SKUs.
+  const partsByLabel = new Map<string, string | null>()
+  for (const items of [usageItems, costItems]) {
+    for (const item of items) {
+      const sku = describeSku(item)
+      if (!sku.skuPartNumber) continue
+      const label = skuLabelKey(sku)
+      const previous = partsByLabel.get(label)
+      if (previous === undefined) partsByLabel.set(label, sku.skuPartNumber)
+      else if (previous !== sku.skuPartNumber) partsByLabel.set(label, null)
+    }
   }
 
-  // cost aggregation (by service+skuName), bucketed per-currency so a
-  // second/third distinct currency is summed within itself instead of
-  // being discarded — see resolveCostBuckets for how buckets become rows.
+  function identifySku(item: UsageLineItem): { sku: SkuIdentity; key: string } {
+    const sku = describeSku(item)
+    const part = sku.skuPartNumber ?? partsByLabel.get(skuLabelKey(sku))
+    if (part) sku.skuPartNumber = part
+    const key = JSON.stringify([sku.service, part ? 'part' : 'name', part ?? sku.skuName])
+    return { sku, key }
+  }
+
+  // Usage keeps the unit dimension; cost is aggregated per SKU/currency.
+  const usageByKey = new Map<string, { sku: SkuIdentity; costKey: string; unit: string; qty: number }>()
+  let outboundGB = 0
+  for (const item of usageItems) {
+    const { sku, key: costKey } = identifySku(item)
+    const unit = item.unit ?? ''
+    const qty = item.computedQuantity ?? 0
+    const key = JSON.stringify([costKey, unit])
+    const existing = usageByKey.get(key)
+    if (existing) existing.qty += qty
+    else usageByKey.set(key, { sku, costKey, unit, qty })
+
+    if (sku.skuName.toLowerCase().includes('outbound data transfer')) outboundGB += qty
+  }
+
   const costByKey = new Map<string, Map<string, CostBucket>>()
   for (const item of costItems) {
-    const service = item.service ?? 'Unknown'
-    const skuName = item.skuName ?? service
-    const key = `${service}|${skuName}`
-    const cost = item.computedAmount ?? 0
     const currency = (item.currency ?? '').trim()
     if (!currency) continue
+    const { sku, key } = identifySku(item)
+    const cost = item.computedAmount ?? 0
     let perCurrency = costByKey.get(key)
     if (!perCurrency) {
       perCurrency = new Map()
@@ -212,54 +243,48 @@ export function aggregateUsageAndCost(
     }
     const existing = perCurrency.get(currency)
     if (existing) existing.cost += cost
-    else perCurrency.set(currency, { service, skuName, currency, cost })
+    else perCurrency.set(currency, { ...sku, currency, cost })
   }
 
   const lineItems: AggregatedLineItem[] = []
-  const coveredByUsage = new Set<string>() // service|skuName (unit-agnostic — costByKey has no unit dimension)
   for (const u of usageByKey.values()) {
-    const costKey = `${u.service}|${u.skuName}`
-    coveredByUsage.add(costKey)
-    const buckets = resolveCostBuckets(costByKey.get(costKey) ?? new Map())
+    const perCurrency = costByKey.get(u.costKey)
+    // Each cost bucket is SKU-level, so attach it only to the first usage
+    // row for this SKU rather than duplicating it across every unit.
+    if (perCurrency) costByKey.delete(u.costKey)
+    const buckets = perCurrency ? resolveCostBuckets(perCurrency) : []
+    const isFreeTierSku = isFreeTierSkuName(u.sku.skuName)
     if (buckets.length === 0) {
       lineItems.push({
-        service: u.service,
-        skuName: u.skuName,
+        ...u.sku,
         unit: u.unit,
         quantity: u.qty,
         cost: null,
         currency: null,
-        isFreeTierSku: isFreeTierSkuName(u.skuName),
+        isFreeTierSku,
       })
       continue
     }
     buckets.forEach((b, i) => {
       lineItems.push({
-        service: u.service,
-        skuName: u.skuName,
-        // Usage quantity/unit only apply once per SKU — extra currency
-        // buckets (the multi-non-USD-currency case) get 0/'' so we don't
-        // fabricate duplicate usage.
+        ...u.sku,
+        // Extra currencies get no usage: the quantity belongs to the unit,
+        // not to each currency bucket.
         unit: i === 0 ? u.unit : '',
         quantity: i === 0 ? u.qty : 0,
         cost: b.cost,
         currency: b.currency,
-        isFreeTierSku: isFreeTierSkuName(u.skuName),
+        isFreeTierSku,
       })
     })
   }
-  // cost-only line items (rare, but keep parity with report.js which treats
-  // usage and cost as separately-sourced aggregates)
-  for (const [key, perCurrency] of costByKey) {
-    if (coveredByUsage.has(key)) continue
+  // Remaining buckets have no matching usage row.
+  for (const perCurrency of costByKey.values()) {
     for (const b of resolveCostBuckets(perCurrency)) {
       lineItems.push({
-        service: b.service,
-        skuName: b.skuName,
+        ...b,
         unit: '',
         quantity: 0,
-        cost: b.cost,
-        currency: b.currency,
         isFreeTierSku: isFreeTierSkuName(b.skuName),
       })
     }
