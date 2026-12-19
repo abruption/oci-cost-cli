@@ -21,8 +21,8 @@ npm run check
 npm test
 ```
 
-CI validates the exact minimum supported Node.js versions (22.23.4, 24.22.1,
-and 26.12.1) on Linux and Node.js 24.22.1 on macOS and Windows. Use a supported
+CI validates the exact minimum supported Node.js versions (22.24.0, 24.24.0,
+and 26.15.1) on Linux and Node.js 24.24.0 on macOS and Windows. Use a supported
 patched runtime for local development (see the README). Pull requests must pass the required CI checks before merge.
 
 ## Releases
@@ -30,3 +30,19 @@ patched runtime for local development (see the README). Pull requests must pass 
 Merging normal pull requests into `master` lets release-please maintain the
 release pull request. Merging that release pull request creates the tag and
 GitHub release and publishes the package. Do not run `npm version` manually.
+
+## GitHub Actions permissions
+
+Keep the repository workflow token read-only by default. Enable **Allow GitHub
+Actions to create and approve pull requests** for Release Please to manage its
+release PR. CI uses read-only contents access. The release job can write contents
+and pull requests. Only the publishing job requests an npm OIDC token.
+Configure npm trusted publishing for the existing `release-please.yml` workflow and the separate `publish.yml` retry workflow.
+
+Some required check names still contain an earlier Node.js version. The CI
+matrix keeps those names in `check_label` until the branch rules can change
+together. The `node` value selects the runtime, and each test job
+checks the installed version before installing dependencies.
+
+For a manual retry, dispatch the publish workflow from master and supply the
+tag of an existing stable GitHub release, for example v1.0.2.

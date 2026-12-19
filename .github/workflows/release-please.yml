@@ -1,18 +1,11 @@
 name: Release
 
-# Fully automated releases via release-please:
-#  1. Every merged pull request to master updates a
-#     "release PR" (version bump + CHANGELOG from Conventional Commits).
-#  2. Merging that PR creates the GitHub Release + tag, then this same run
-#     publishes to npm through a Trusted Publisher (OIDC).
-# No manual `npm version` needed. Only pushes to master trigger a release.
 on:
   push:
     branches: [master]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-please:
@@ -20,27 +13,32 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      id-token: write # npm Trusted Publisher (OIDC)
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      # The steps below run only when a release was just created (release PR merged).
-      - uses: actions/checkout@v7
-        if: ${{ steps.release.outputs.release_created }}
-
-      - uses: actions/setup-node@v7
-        if: ${{ steps.release.outputs.release_created }}
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true' && needs.release-please.outputs.sha != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '24.22.1'
+          ref: ${{ needs.release-please.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-
-      - if: ${{ steps.release.outputs.release_created }}
-        run: npm ci
-      - if: ${{ steps.release.outputs.release_created }}
-        run: npm test
-      - if: ${{ steps.release.outputs.release_created }}
-        run: npm publish --access public
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --access public
