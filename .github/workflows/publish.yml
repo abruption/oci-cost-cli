@@ -8,8 +8,7 @@ name: Publish (manual)
 # "nothing new to release" and skips publish entirely. This workflow lets
 # a maintainer retry the publish step alone, against an already-tagged
 # release, once the underlying problem (OIDC configuration, registry outage,
-# etc.) is
-# fixed.
+# etc.) is fixed.
 on:
   workflow_dispatch:
     inputs:
@@ -22,17 +21,27 @@ permissions:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # npm Trusted Publisher (OIDC)
     steps:
-      - uses: actions/checkout@v7
+      - name: Require a published stable release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.ref }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft | not) and (.isPrerelease | not)'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
-      - uses: actions/setup-node@v7
+          ref: refs/tags/${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.1'
+          node-version: '24.24.0'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - run: npm ci
