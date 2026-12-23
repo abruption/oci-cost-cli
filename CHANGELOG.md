@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.3](https://github.com/abruption/oci-cost-cli/compare/v1.0.2...v1.0.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** isolate release permissions and use patched Node.js runtimes ([#82](https://github.com/abruption/oci-cost-cli/issues/82)) ([54494c5](https://github.com/abruption/oci-cost-cli/commit/54494c5eebf0f459f044a8200993f27e6cacb30a))
+* **cron:** preserve existing jobs when crontab reads fail ([#85](https://github.com/abruption/oci-cost-cli/issues/85)) ([be18dab](https://github.com/abruption/oci-cost-cli/commit/be18dab5643edf4343a866323f6d00c2b84bd027)), refs [#84](https://github.com/abruption/oci-cost-cli/issues/84)
+
 ## [1.0.2](https://github.com/abruption/oci-cost-cli/compare/v1.0.1...v1.0.2) (2026-12-17)
 
 
