@@ -27,6 +27,7 @@ import {
 } from '../src/usage.js'
 import { applyFilters, freeTierOffenders } from '../src/presets.js'
 import {
+  parseCrontabListing,
   isValidCronExpression,
   installCronJob,
   uninstallCronJob,
@@ -703,6 +704,138 @@ test('free-tier mixed-profile output keeps each profile failure separate', () =>
 })
 
 // --- cron-install.ts -----------------------------------------------------
+
+test('crontab reads preserve successful listings and recognize first installs', () => {
+  const existing = '0 3 * * * backup\n30 4 * * 0 rotate\n'
+  for (const stdout of ['', existing]) {
+    assert.equal(parseCrontabListing({ status: 0, signal: null, stdout, stderr: '' }), stdout)
+  }
+
+  for (const stderr of ['no crontab for alice\n', 'crontab: no crontab for alice\n']) {
+    const writes: string[] = []
+    const io = {
+      read: () => parseCrontabListing({ status: 1, signal: null, stdout: '', stderr }),
+      write: (content: string) => writes.push(content),
+    }
+    assert.deepEqual(listCronJobs(io), [])
+    assert.equal(uninstallCronJob('0 3 * * *', 'oci-cost-cli report', io).found, false)
+    assert.equal(installCronJob('0 3 * * *', 'oci-cost-cli report', io, true).dryRun, true)
+    assert.deepEqual(writes, [])
+    assert.equal(installCronJob('0 3 * * *', 'oci-cost-cli report', io).installed, true)
+    assert.deepEqual(writes, ['0 3 * * * oci-cost-cli report\n'])
+  }
+})
+
+test('ambiguous or failed crontab reads stop every operation before any write', () => {
+  const absent = { status: 1, signal: null, stdout: '', stderr: 'no crontab for alice\n' }
+  const failures: Parameters<typeof parseCrontabListing>[0][] = [
+    { ...absent, stderr: 'crontab: cannot open spool: Resource temporarily unavailable\n' },
+    { ...absent, stderr: '' },
+    { ...absent, stderr: 'no crontab for alice: Permission denied\n' },
+    { ...absent, stderr: 'no crontab for alice (read error)\n' },
+    { ...absent, stderr: 'warning\nno crontab for alice\n' },
+    { ...absent, stderr: 'no crontab for alice\nwarning\n' },
+    { ...absent, stdout: '0 3 * * * partial-job\n' },
+    { ...absent, status: null },
+    { ...absent, status: 2 },
+    { ...absent, status: null, signal: 'SIGTERM' },
+    { ...absent, status: null, error: new Error('spawnSync crontab ENOENT') },
+    { ...absent, status: null, error: new Error('spawnSync crontab EACCES') },
+    { ...absent, status: 0, stdout: 'partial-job', stderr: '', error: new Error('spawnSync crontab ENOBUFS') },
+  ]
+  for (const failure of failures) {
+    const writes: string[] = []
+    const io = { read: () => parseCrontabListing(failure), write: (content: string) => writes.push(content) }
+    for (const dryRun of [false, true]) {
+      assert.throws(() => installCronJob('0 3 * * *', 'oci-cost-cli report', io, dryRun), /crontab read failed/)
+      assert.throws(() => uninstallCronJob('0 3 * * *', 'oci-cost-cli report', io, dryRun), /crontab read failed/)
+    }
+    assert.throws(() => listCronJobs(io), /crontab read failed/)
+    assert.deepEqual(writes, [])
+  }
+
+  const diagnostic = 'cannot open spool\n' + 'x'.repeat(510)
+  assert.throws(
+    () => parseCrontabListing({ ...absent, stderr: diagnostic }),
+    { message: `crontab read failed (exit 1): ${diagnostic.replace('\n', ' ').slice(0, 500)}` },
+  )
+})
+
+test('cron CLI fails without replacing an unreadable crontab', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-oci-cron-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cli = fileURLToPath(new URL('../src/main.js', import.meta.url))
+  // A literal "." keeps PATH inside the fixture even if tmpdir() contains a colon.
+  const run = (args: string[]) => spawnSync(process.execPath, [cli, ...args], {
+    cwd: dir,
+    env: { PATH: '.', LC_ALL: 'POSIX' },
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  const schedule = ['--cron', '0 0 15 * *', '--', 'report']
+  const install = ['install-cron', ...schedule]
+  const readOnlyWhenAbsent = [
+    ['install-cron', '--dry-run', ...schedule],
+    ['uninstall-cron', ...schedule],
+    ['uninstall-cron', '--dry-run', ...schedule],
+    ['list-cron'],
+  ]
+  const commands = [install, ...readOnlyWhenAbsent]
+  for (const args of commands) {
+    const missing = run(args)
+    assert.ifError(missing.error)
+    assert.equal(missing.status, 1, args.join(' '))
+    assert.equal(missing.stdout, '')
+    assert.match(missing.stderr, /crontab read failed.*ENOENT/)
+  }
+
+  writeFileSync(join(dir, 'crontab'), [
+    '#!/bin/sh',
+    'if [ "$1" = "-l" ]; then',
+    '  [ "$LC_ALL" = C ] || exit 2',
+    '  if [ -f write-marker ]; then',
+    '    echo "listing warning" >&2',
+    '    exec /bin/cat write-marker',
+    '  fi',
+    '  if [ -f absent ]; then',
+    '    echo "crontab: no crontab for alice" >&2',
+    '    exit 1',
+    '  fi',
+    '  echo "0 3 * * * partial-job"',
+    '  echo "crontab: cannot open spool: Resource temporarily unavailable" >&2',
+    '  exit 1',
+    'fi',
+    '/bin/cat > write-marker',
+  ].join('\n') + '\n', { mode: 0o700 })
+
+  for (const args of commands) {
+    const result = run(args)
+    assert.ifError(result.error)
+    assert.equal(result.status, 1, args.join(' '))
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, /crontab read failed.*cannot open spool/)
+    assert.doesNotMatch(result.stderr, /partial-job/)
+    assert.equal(existsSync(join(dir, 'write-marker')), false)
+  }
+
+  writeFileSync(join(dir, 'absent'), '')
+  for (const args of readOnlyWhenAbsent) {
+    const empty = run(args)
+    assert.ifError(empty.error)
+    assert.equal(empty.status, 0, empty.stderr)
+    assert.equal(existsSync(join(dir, 'write-marker')), false)
+  }
+  const first = run(install)
+  assert.ifError(first.error)
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(first.stderr, '')
+  const expected = buildScheduledCommand(['report'], process.execPath, cli)
+  assert.equal(fs.readFileSync(join(dir, 'write-marker'), 'utf8'), `0 0 15 * * ${expected}\n`)
+  const listed = run(['list-cron'])
+  assert.ifError(listed.error)
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.equal(listed.stderr, 'listing warning\n')
+})
 
 test('isValidCronExpression accepts standard 5-field expressions', () => {
   assert.ok(isValidCronExpression('0 0 15 * *'))

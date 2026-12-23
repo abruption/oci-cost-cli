@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 
 const CRON_FIELD = /^[\d*,\-/]+$/
 
@@ -71,15 +71,34 @@ export interface CrontabIO {
   write(content: string): void
 }
 
+type CrontabListResult = Pick<SpawnSyncReturns<string>, 'error' | 'signal' | 'status' | 'stdout' | 'stderr'>
+
+function crontabDiagnostic(stderr: string): string {
+  return stderr.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 500)
+}
+
+export function parseCrontabListing({ error, signal, status, stdout, stderr }: CrontabListResult): string {
+  if (error) throw new Error(`crontab read failed: ${error.message}`, { cause: error })
+  if (signal) throw new Error(`crontab read failed: terminated by ${signal}`)
+  if (status === 0) return stdout
+
+  // Cronie and BSD cron also use exit 1 for other errors. Only an explicit
+  // missing-table diagnostic with no partial listing permits a first install.
+  if (status === 1 && stdout === '' && /^(?:crontab: )?no crontab for [^\s:\p{Cc}]+(?:\r?\n)?$/u.test(stderr)) {
+    return ''
+  }
+
+  const detail = crontabDiagnostic(stderr)
+  throw new Error(`crontab read failed (exit ${status ?? 'unknown'})${detail ? `: ${detail}` : ''}`)
+}
+
 /** Real crontab(1) access — swapped out in tests via dependency injection. */
 export const realCrontabIO: CrontabIO = {
   read(): string {
-    try {
-      return execFileSync('crontab', ['-l'], { encoding: 'utf8' })
-    } catch {
-      // "no crontab for user" exits non-zero — treat as an empty crontab.
-      return ''
-    }
+    const result = spawnSync('crontab', ['-l'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
+    const listing = parseCrontabListing(result)
+    if (result.status === 0 && result.stderr) console.error(crontabDiagnostic(result.stderr))
+    return listing
   },
   write(content: string): void {
     const res = spawnSync('crontab', ['-'], { input: content, encoding: 'utf8' })
