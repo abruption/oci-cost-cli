@@ -21,9 +21,17 @@ npm run check
 npm test
 ```
 
-CI validates the exact minimum supported Node.js versions (22.24.0, 24.24.0,
-and 26.15.1) on Linux and Node.js 24.24.0 on macOS and Windows. Use a supported
-patched runtime for local development (see the README). Pull requests must pass the required CI checks before merge.
+GitHub Actions runs lint and validates Node.js 22.24.0, 24.24.0, and 26.15.1 on
+Linux and Node.js 24.24.0 on Windows. Use a supported patched runtime for local
+development (see the README). Pull requests must pass the required CI checks
+before merge.
+
+### macOS validation
+
+Run the checks above on the owner-managed Mac mini with Node.js 24.24.0. Use a
+separate checkout of the exact PR or release commit. Record the commit SHA,
+macOS version, architecture, Node.js version, and check results in the PR or
+release verification notes.
 
 ## Releases
 
